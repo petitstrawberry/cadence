@@ -84,6 +84,9 @@
     '';
   in {
     devShells = nixpkgs.lib.genAttrs systems (system: { default = shell system; });
-    packages = nixpkgs.lib.genAttrs systems (system: { scarlet-aarch64 = scarlet system "aarch64"; });
+    packages = nixpkgs.lib.genAttrs systems (system: {
+      scarlet-aarch64 = scarlet system "aarch64";
+      scarlet-riscv64 = scarlet system "riscv64";
+    });
   };
 }
