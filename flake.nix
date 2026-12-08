@@ -1,14 +1,21 @@
 {
-  description = "Cadence music player development shell";
+  description = "Cadence music player";
   nixConfig = {
     extra-substituters = [ "https://scarlet-rust-toolchain.cachix.org" ];
     extra-trusted-public-keys = [ "scarlet-rust-toolchain.cachix.org-1:p+coBExi0nNTIvWF/oM9H9/1/GhwFtqGZ2Vs+4pYl6o=" ];
   };
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/3e41b24abd260e8f71dbe2f5737d24122f972158";
-    scarlet-rust-toolchain.url = "github:petitstrawberry/scarlet-rust-nix/2b4ddd555389a8c53806bbc2586440b2662c38dd";
+    # The Scarlet toolchain and its Cargo builder.
+    scarlet-rust-toolchain.url = "github:petitstrawberry/scarlet-rust-nix/4fc8f51c28700bcdf99d3e6a9df8efe7345ccef7";
+    # cargo-scarlet, which packages the executable as a Scarlet .app.
+    scarlet-sdk = {
+      url = "github:petitstrawberry/scarlet-sdk/0fa7ee192db1e40815cd1811b2d90aac6052fecb";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.scarlet-rust-toolchain.follows = "scarlet-rust-toolchain";
+    };
   };
-  outputs = { nixpkgs, scarlet-rust-toolchain, ... }: let
+  outputs = { nixpkgs, scarlet-rust-toolchain, scarlet-sdk, ... }: let
     systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
     shell = system: let
     pkgs = import nixpkgs { inherit system; };
@@ -39,5 +46,44 @@
         chmod 700 "$XDG_RUNTIME_DIR"
       '';
     };
-  in { devShells = nixpkgs.lib.genAttrs systems (system: { default = shell system; }); };
+
+    # Scarlet artifacts, for Scarlet images to compose:
+    #
+    #   scarlet-<arch>  what platforms/scarlet/bundle.toml stages:
+    #                   applications/cadence.app
+    scarlet = system: arch: let
+      pkgs = import nixpkgs { inherit system; };
+      lib = pkgs.lib;
+      target = { aarch64 = "aarch64-unknown-scarlet"; riscv64 = "riscv64gc-unknown-scarlet"; }.${arch};
+      src = lib.fileset.toSource {
+        root = ./.;
+        fileset = lib.fileset.unions [ ./.cargo ./Cargo.toml ./Cargo.lock ./crates ./vendor ./platforms/scarlet ./scripts/audit-scarlet.py ];
+      };
+      # As scripts/verify-scarlet builds it: std rebuilt as PIC for the native PIE,
+      # then the exact bytes audited.
+      executable = scarlet-rust-toolchain.lib.buildRustPackage {
+        inherit pkgs src target;
+        name = "cadence-${arch}";
+        cargoHash = "sha256-Xc/nuYP3IgNfE7OpDT7oX0eZDR8CBD/0ror/WYZntxw=";
+        package = "cadence";
+        bins = [ "cadence" ];
+        # -Z flags after the subcommand replace the builder's -Z trim-paths.
+        extraCargoArgs = [ "-Ztrim-paths" "-Zbuild-std=std,panic_abort" "-Zbuild-std-features=compiler-builtins-mem" ];
+        postInstall = ''
+          python3 ${src}/scripts/audit-scarlet.py $out/bin/cadence --arch ${arch}
+        '';
+      };
+    in pkgs.runCommand "cadence-scarlet-${arch}" { nativeBuildInputs = [ scarlet-sdk.packages.${system}.cargo-scarlet ]; } ''
+      # The recipe's metadata with the audited executable as its prebuilt build.
+      mkdir recipe
+      sed '/^\[build\]/,$d' ${src}/platforms/scarlet/app.toml > recipe/app.toml
+      printf '[build]\nkind = "prebuilt"\nsource = "cadence"\n' >> recipe/app.toml
+      cp ${executable}/bin/cadence recipe/cadence
+      mkdir -p $out/applications
+      cargo-scarlet app build --source recipe --target ${target} --release --output $out/applications/cadence.app
+    '';
+  in {
+    devShells = nixpkgs.lib.genAttrs systems (system: { default = shell system; });
+    packages = nixpkgs.lib.genAttrs systems (system: { scarlet-aarch64 = scarlet system "aarch64"; });
+  };
 }
